@@ -490,7 +490,7 @@
     {
       "name": "nodecode-agy",
       "git": "https://github.com/nodecode-ai/cells",
-      "commit": "9266d1bf9fe1cd45ce4791af9887066724efb0f9",
+      "commit": "b94197ba653d248c110da223f7ebcfa9f3f7839a",
       "path": "providers/nodecode-agy",
       "description": "Google Antigravity (agy CLI) as a Nodecode model lane over ACP, with Nodecode's eval and cells tools",
       "license": "MIT",
