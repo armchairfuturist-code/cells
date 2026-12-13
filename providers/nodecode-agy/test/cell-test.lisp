@@ -12,7 +12,7 @@
 
 (define-cell-lifecycle-tests "agy"
   (:hooks 'nle::models-catalog-table :credential 'nle::configured-provider-inventory
-          'nle::model-price 'nle::complete)
+          'nle::model-price 'nle::complete 'nle::list-provider-models 'nle::listable-provider-ids)
   (:refused ("command" "")
             ("arguments" #(123))
             ("allow_builtin" #(456))
@@ -115,6 +115,53 @@
                            (equal "thought_level" (nlk:json-value e :string "configId"))
                            (equal "xhigh" (nlk:json-value e :string "value"))))
                     events) "xhigh effort applied"))))))
+
+(defun agy-methods (log)
+  (mapcar (lambda (event) (nlk:json-value event :string "method")) (agy-read-log log)))
+
+(deftest agy-cell-listing-asks-agys-login ()
+  (with-agy-cell (log)
+    ;; what an older login offered, as roster.json kept it
+    (setf nodecode-agy::*roster* (list (list "gemini-4-hydrogen" "Gemini 4 Hydrogen" '("low" "high"))))
+    (is (member "agy" (nle::listable-provider-ids) :test #'string-equal) "/models fetches agy's listing")
+    (multiple-value-bind (rows error) (nle::list-provider-models "agy")
+      (is (null error) "the listing answers")
+      (is (find "fake-custom-model" rows :key (lambda (row) (getf row :id)) :test #'equal)
+          "the listing is what agy's login offers now")
+      (is (null (find "gemini-4-hydrogen" rows :key (lambda (row) (getf row :id)) :test #'equal))
+          "a model the login no longer offers goes")
+      (is (equal '("low" "high") (nodecode-agy::roster-levels "fake-custom-model"))
+          "the roster follows, levels included"))
+    (is (null nodecode-agy::*agent*) "no agy is left running for an ask")
+    (is (null (nth-value 1 (nle::list-provider-models "agy"))) "a second ask answers")
+    (let ((methods (agy-methods log)))
+      (is (= 1 (count "session/new" methods :test #'equal)) "one conversation however often /models asks")
+      (is (= 1 (count "session/resume" methods :test #'equal)) "the second ask resumes it")
+      (is (= 2 (count "session/close" methods :test #'equal)) "each ask closes it after"))))
+
+(defun agy-write-login (path email refresh)
+  (nodecode-agy::write-text path (nlk:encode-json-object
+                                  (nlk:json-object "token" (nlk:json-object "refresh_token" refresh)
+                                                   "id_token_email" email
+                                                   "tier_display_name" "Google AI Ultra"))))
+
+(deftest agy-cell-new-login-restarts-idle-agy ()
+  (with-agy-cell (log)
+    (let* ((login (merge-pathnames "agy-login.json" (uiop:ensure-directory-pathname nlk:*home*)))
+           (nodecode-agy::*login-file* login))
+      (agy-write-login login "old@example.com" "r1")
+      (let ((first (nodecode-agy::ensure-agent)))
+        (is (equal "old@example.com (Google AI Ultra)" (nodecode-agy::agent-login first)) "agy starts under the login")
+        (agy-write-login login "old@example.com" "r2")
+        (is (eq first (nodecode-agy::ensure-agent)) "a token refresh keeps agy running")
+        (agy-write-login login "new@example.com" "r3")
+        (setf (gethash -1 (nodecode-agy::agent-waiters first)) (cons nil :prompt-done))
+        (is (eq first (nodecode-agy::ensure-agent)) "a running prompt is never cut")
+        (remhash -1 (nodecode-agy::agent-waiters first))
+        (let ((second (nodecode-agy::ensure-agent)))
+          (is (not (eq first second)) "a new login starts agy again")
+          (is (equal "new@example.com (Google AI Ultra)" (nodecode-agy::agent-login second)) "under the new login")
+          (is (eq second (nodecode-agy::ensure-agent)) "and keeps it"))))))
 
 (deftest agy-cell-mcp-tool-round-trip-and-resume ()
   (with-agy-cell (log)

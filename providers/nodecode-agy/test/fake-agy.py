@@ -147,6 +147,31 @@ def handle_prompt(req_id, params):
                                "outputTokens": 19, "thoughtTokens": 6, "totalTokens": 550025}}})
 
 
+# What session/new and session/resume both say agy offers, as agy 1.5 does.
+OFFER = {
+    "configOptions": [{
+        "id": "model",
+        "options": [
+            {"value": "gemini-4-neon", "name": "Gemini 4 Neon"},
+            {"value": "gemini-4-carbon", "name": "Gemini 4 Carbon"},
+            {"value": "fake-custom-model", "name": "Fake Custom"},
+        ],
+    }],
+    "models": {
+        "availableModels": [
+            {"modelId": "gemini-4-neon-low"},
+            {"modelId": "gemini-4-neon-medium"},
+            {"modelId": "gemini-4-neon-high"},
+            {"modelId": "gemini-4-neon-xhigh"},
+            {"modelId": "gemini-4-carbon-low"},
+            {"modelId": "gemini-4-carbon-high"},
+            {"modelId": "fake-custom-model-low"},
+            {"modelId": "fake-custom-model-high"},
+        ]
+    },
+}
+
+
 def main():
     global COUNTER
     record({"argv": sys.argv[1:]})
@@ -178,30 +203,7 @@ def main():
                     "systemAppendLen": len(append), "cwd": params.get("cwd"),
                     "eagerMcpServers": eager_servers(params, servers)})
             send({"jsonrpc": "2.0", "id": req_id,
-                  "result": {
-                      "sessionId": sid,
-                      "_meta": {"antigravity": {"tier": "Test"}},
-                      "configOptions": [{
-                          "id": "model",
-                          "options": [
-                              {"value": "gemini-4-neon", "name": "Gemini 4 Neon"},
-                              {"value": "gemini-4-carbon", "name": "Gemini 4 Carbon"},
-                              {"value": "fake-custom-model", "name": "Fake Custom"},
-                          ],
-                      }],
-                      "models": {
-                          "availableModels": [
-                              {"modelId": "gemini-4-neon-low"},
-                              {"modelId": "gemini-4-neon-medium"},
-                              {"modelId": "gemini-4-neon-high"},
-                              {"modelId": "gemini-4-neon-xhigh"},
-                              {"modelId": "gemini-4-carbon-low"},
-                              {"modelId": "gemini-4-carbon-high"},
-                              {"modelId": "fake-custom-model-low"},
-                              {"modelId": "fake-custom-model-high"},
-                          ]
-                      },
-                  }})
+                  "result": dict(OFFER, sessionId=sid, _meta={"antigravity": {"tier": "Test"}})})
         elif method == "session/resume":
             sid = params.get("sessionId", "")
             servers = params.get("mcpServers") or []
@@ -211,7 +213,7 @@ def main():
                                  "eager": bool(eager_servers(params, servers))}
             record({"method": "session/resume", "sessionId": sid, "hasMcp": bool(mcp_url),
                     "eagerMcpServers": eager_servers(params, servers)})
-            send({"jsonrpc": "2.0", "id": req_id, "result": {"sessionId": sid}})
+            send({"jsonrpc": "2.0", "id": req_id, "result": dict(OFFER, sessionId=sid)})
         elif method == "session/set_config_option":
             sid = params.get("sessionId", "")
             cid = params.get("configId")

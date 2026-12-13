@@ -234,9 +234,29 @@ login to fix, 422 not retried, 502 and 504 retried), DETAIL its words."
 
 ;;; --- the agy process ----------------------------------------------------------------
 
+(defvar *login-file* nil
+  "The file agy's login is read from, NIL for the one `agy login' writes.")
+
+(defun login-file ()
+  "Where agy keeps its login when no keyring takes it: the token file `agy
+login' writes, which names the account and its plan beside the token."
+  (or *login-file*
+      (merge-pathnames ".gemini/antigravity-cli/antigravity-oauth-token-unified" (user-homedir-pathname))))
+
+(defun login-stamp ()
+  "Who agy is signed in as, as its login file says: the account and its plan,
+or NIL when no file says. A token refresh leaves it as it was; a new login
+changes it."
+  (ignore-errors
+   (let ((login (nlk:decode-json (uiop:read-file-string (login-file)))))
+     (when (hash-table-p login)
+       (let ((email (nlk:json-value login :string "id_token_email")))
+         (when email
+           (format nil "~a~@[ (~a)~]" email (nlk:json-value login :string "tier_display_name"))))))))
+
 (defstruct (agent (:constructor make-agent (pid process input output generation)))
   "One running `agy acp': its pid and streams, the requests waiting on an
-answer, and the generation it is."
+answer, the generation it is, and the login it started under."
   pid process input output generation
   (lock (bt2:make-lock :name "agy acp"))
   (next-id 0)
@@ -244,6 +264,7 @@ answer, and the generation it is."
   (reader nil)
   (alive t)
   (tier nil)
+  (login (login-stamp))
   (started (get-universal-time)))
 
 (defvar *agent* nil "The running `agy acp', or NIL.")
@@ -430,24 +451,43 @@ to its link, a request of agy's to ANSWER-AGENT-REQUEST."
                       (or (nlk:json-value answer :string "agentInfo" "version") "?") pid (agent-generation agent))))
         agent))))
 
+(defun end-agent (agent)
+  "End AGENT: its stdin closed, then the process."
+  (ignore-errors (close (agent-input agent)))
+  (loop repeat 30
+        while (null (ignore-errors (nlk:child-exit (agent-pid agent) (agent-process agent))))
+        do (sleep 0.1))
+  (ignore-errors (nlk:kill-tree (agent-pid agent)))
+  (log-line "stopped agy generation ~d" (agent-generation agent)))
+
+(defun agent-busy-p (agent)
+  "True while AGENT runs a prompt, a turn a restart would cut."
+  (bt2:with-lock-held ((agent-lock agent))
+    (loop for entry being the hash-values of (agent-waiters agent)
+          thereis (eq (cdr entry) :prompt-done))))
+
 (defun ensure-agent ()
-  "The running agy, started when there is none."
+  "The running agy, started when there is none. agy acp keeps the login it
+started under, so once agy is signed in as someone else it starts again, at
+the first ask that finds no prompt running on it: each session resumes, and
+what it offers is the new login's."
   (bt2:with-lock-held (*agent-lock*)
     (let ((agent *agent*))
-      (if (and agent (agent-alive agent))
-          agent
-          (setf *agent* (start-agent))))))
+      (cond ((and agent (agent-alive agent)
+                  (or (equal (agent-login agent) (login-stamp)) (agent-busy-p agent)))
+             agent)
+            (t
+             (when (and agent (agent-alive agent))
+               (log-line "agy is signed in as ~a now, not ~a: agy acp starts again"
+                         (or (login-stamp) "no one") (or (agent-login agent) "no one"))
+               (setf *agent* nil)
+               (end-agent agent))
+             (setf *agent* (start-agent)))))))
 
 (defun stop-agent ()
   "End the running agy: its stdin closed, then the process."
   (let ((agent (bt2:with-lock-held (*agent-lock*) (shiftf *agent* nil))))
-    (when agent
-      (ignore-errors (close (agent-input agent)))
-      (loop repeat 30
-            while (null (ignore-errors (nlk:child-exit (agent-pid agent) (agent-process agent))))
-            do (sleep 0.1))
-      (ignore-errors (nlk:kill-tree (agent-pid agent)))
-      (log-line "stopped agy generation ~d" (agent-generation agent)))))
+    (when agent (end-agent agent))))
 
 ;;; --- links: one nodecode session, one agy session -------------------------------
 
@@ -866,12 +906,7 @@ and nodecode's SYSTEM."
                              :timeout 120))
          (acp-id (nlk:json-value result :string "sessionId")))
     (unless acp-id (lane-fail 502 "agy's session/new named no session"))
-    (let ((tier (ignore-errors (gethash "tier" (gethash "antigravity" (gethash "_meta" result))))))
-      (when tier
-        (setf (agent-tier agent) (cond ((stringp tier) tier)
-                                       ((hash-table-p tier) (or (nlk:json-value tier :string "name") (nlk:encode-json-object tier)))
-                                       (t (princ-to-string tier))))))
-    (learn-roster result)
+    (learn-offer agent result)
     (bind-acp-id link acp-id)
     (setf (link-generation link) (agent-generation agent)
           (link-model link) nil (link-level link) nil
@@ -882,12 +917,13 @@ and nodecode's SYSTEM."
   "Resume LINK's agy session in AGENT; => true when agy still had it."
   (handler-case
       (progn
-        (call-agent agent "session/resume"
-                    (nlk:json-object "sessionId" (link-acp-id link)
-                                     "cwd" (namestring (workspace-directory))
-                                     "mcpServers" (mcp-servers link)
-                                     "_meta" (eager-meta))
-                    :timeout 120)
+        (learn-offer agent
+                     (call-agent agent "session/resume"
+                                 (nlk:json-object "sessionId" (link-acp-id link)
+                                                  "cwd" (namestring (workspace-directory))
+                                                  "mcpServers" (mcp-servers link)
+                                                  "_meta" (eager-meta))
+                                 :timeout 120))
         (setf (link-generation link) (agent-generation agent)
               (link-model link) nil (link-level link) nil)
         (log-line "~a: resumed agy session ~a" (link-key link) (link-acp-id link))
@@ -955,6 +991,16 @@ shows it from the next read, and roster.json keeps it."
                                                    (coerce (or (nlk:json-value row :array "levels") #()) 'list)))
                          rows))))
             +roster+)))
+
+(defun learn-offer (agent result)
+  "Take what a session/new or session/resume RESULT says agy offers: AGENT's
+plan (its tier) and the roster (LEARN-ROSTER)."
+  (let ((tier (ignore-errors (gethash "tier" (gethash "antigravity" (gethash "_meta" result))))))
+    (when tier
+      (setf (agent-tier agent) (cond ((stringp tier) tier)
+                                     ((hash-table-p tier) (or (nlk:json-value tier :string "name") (nlk:encode-json-object tier)))
+                                     (t (princ-to-string tier))))))
+  (learn-roster result))
 
 (defun thought-level (model effort)
   "agy's thinking level for nodecode's EFFORT on MODEL, or NIL to leave agy's."
@@ -1457,6 +1503,67 @@ costs the balance nothing."
 
 ;;; --- /agy -----------------------------------------------------------------------------------
 
+;;; --- the listing: /models asks agy's login ------------------------------------------------
+
+(defun probe-session-file ()
+  "Where the listing's own agy session is kept."
+  (merge-pathnames "probe-session" (state-directory)))
+
+(defun probe-roster (agent)
+  "What AGENT offers now, as the session/resume or session/new result that
+says it: the listing's own agy session resumed, so however often /models
+asks agy keeps one conversation for it, or a fresh one when agy no longer
+has it; closed again after."
+  (let* ((file (probe-session-file))
+         (kept (ignore-errors (string-trim '(#\Space #\Tab #\Newline #\Return) (uiop:read-file-string file))))
+         (timeout (max 5 nle::*provider-models-fetch-timeout-seconds*))
+         (result (or (and (plusp (length kept))
+                          (ignore-errors
+                           (call-agent agent "session/resume"
+                                       (nlk:json-object "sessionId" kept "cwd" (namestring (workspace-directory))
+                                                        "mcpServers" #())
+                                       :timeout timeout)))
+                     (call-agent agent "session/new"
+                                 (nlk:json-object "cwd" (namestring (workspace-directory)) "mcpServers" #())
+                                 :timeout timeout)))
+         (acp-id (nlk:json-value result :string "sessionId")))
+    (when acp-id
+      (unless (equal acp-id kept) (ignore-errors (write-text file acp-id)))
+      (ignore-errors (call-agent agent "session/close" (nlk:json-object "sessionId" acp-id) :timeout timeout)))
+    result))
+
+(defun login-listing ()
+  "(values ROWS ERROR), LIST-PROVIDER-MODELS for agy: the models agy's login
+offers now, asked of the running agy acp (started again first when agy was
+signed in as someone else since, ENSURE-AGENT), else of one started for the
+ask and ended after it; or NIL and why agy could not be asked."
+  ;; The listing is the login's own word, as claude-code's is: a model the
+  ;; plan gains is offered at the next /models, and one it loses goes.
+  (unless (command-on-path-p (setting :command))
+    (return-from login-listing (values nil (format nil "no ~a on PATH" (setting :command)))))
+  (handler-case
+      (let* ((running (let ((agent *agent*)) (and agent (agent-alive agent))))
+             (agent (if running (ensure-agent) (start-agent))))
+        (unwind-protect (learn-offer agent (probe-roster agent))
+          (unless running (end-agent agent)))
+        (values (loop for (id name) in *roster*
+                      collect (list :id id :display name :context-window +context-window+
+                                    :owned-by "agy" :kind nil))
+                nil))
+    (error (condition)
+      (values nil (or (ignore-errors (nle::provider-error-detail condition)) (princ-to-string condition))))))
+
+(defun listing (next provider &rest arguments)
+  "LIST-PROVIDER-MODELS advice: agy's listing is its login's."
+  (if (equal provider +provider+)
+      (login-listing)
+      (apply next provider arguments)))
+
+(defun listable (next &rest arguments)
+  "LISTABLE-PROVIDER-IDS advice: agy among the providers whose listing
+/models fetches; one that cannot be asked says why in its row."
+  (sort (adjoin +provider+ (apply next arguments) :test #'string-equal) #'string<))
+
 (defun status-summary ()
   "One-line status of the running agy process for dialogs."
   (let ((agent *agent*)
@@ -1586,6 +1693,8 @@ first round that needs it."
   (:hook :credential #'credential)
   (:hook 'nle::configured-provider-inventory #'inventory)
   (:hook 'nle::model-price #'price)
+  (:hook 'nle::list-provider-models #'listing)
+  (:hook 'nle::listable-provider-ids #'listable)
   (:hook 'nle::complete #'side-call)
   (:command "agy" 'agy-command
             :description "Antigravity (agy) lane: status, reset conversation, or restart agy"))
