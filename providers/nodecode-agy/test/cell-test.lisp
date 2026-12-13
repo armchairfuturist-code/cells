@@ -216,6 +216,23 @@
         (is (equal "stop" finish) "capped prompt finished")
         (is (search "tail=HISTORY-MARKER-END" (nlk:json-value msg :string "content")) "newest user message survived history trimming")))))
 
+(deftest agy-cell-permission-asks-follow-the-gate ()
+  (with-agy-cell (log :allow-builtin #("search_web"))
+    (is (equal "mcp_nodecode_ad7b5d4d_eval"
+               (nodecode-agy::permission-tool-name
+                (nlk:json-object "toolCall" (nlk:json-object "name" "mcp_nodecode_ad7b5d4d_eval"
+                                                            "title" "Run mcp_nodecode_ad7b5d4d_eval"))))
+        "the asked tool's name read from toolCall")
+    (is (equal "mcp_nodecode_eval"
+               (nodecode-agy::permission-tool-name
+                (nlk:json-object "toolCall" (nlk:json-object "title" "Run mcp_nodecode_eval"))))
+        "the name read from the title when toolCall names none")
+    (is (nodecode-agy::gate-allows-p "mcp_nodecode_ad7b5d4d_eval") "nodecode's own tool may act")
+    (is (nodecode-agy::gate-allows-p "search_web") "an allow_builtin name may act")
+    (is (not (nodecode-agy::gate-allows-p "run_command")) "another built-in is denied")
+    (is (not (nodecode-agy::gate-allows-p nil)) "an ask naming no tool is denied")
+    (is (not (nodecode-agy::gate-allows-p "mcp_nodecode_")) "the bare prefix names no tool")))
+
 (deftest agy-cell-pretooluse-gate-allows-mcp-and-configured-builtins-only ()
   (with-agy-cell (log :allow-builtin #("search_web" "has'quote"))
     (let* ((ws (nodecode-agy::ensure-workspace))

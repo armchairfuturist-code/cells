@@ -322,24 +322,42 @@ result."
   "Send AGENT the notification METHOD."
   (send-line agent (nlk:json-object "jsonrpc" "2.0" "method" method "params" params)))
 
+(defun permission-tool-name (params)
+  "The name of the tool a session/request_permission PARAMS asks about: its
+toolCall's name, else its title less a leading \"Run \"; NIL when neither."
+  (let ((name (nlk:json-value params :string "toolCall" "name"))
+        (title (nlk:json-value params :string "toolCall" "title")))
+    (cond ((plusp (length name)) name)
+          ((and title (> (length title) 4) (string= "Run " title :end2 4)) (subseq title 4))
+          (t nil))))
+
+(defun gate-allows-p (name)
+  "Whether the workspace gate (gate.py) lets the tool NAME act: nodecode's own
+MCP tools (mcp_nodecode_*) and the built-ins named in allow_builtin."
+  (and (stringp name)
+       (or (and (> (length name) 13) (string= "mcp_nodecode_" name :end2 13))
+           (member name (coerce (or (setting :allow-builtin) #()) 'list) :test #'equal))))
+
 (defun answer-agent-request (agent id method params)
-  "Answer agy's own request: a permission ask is denied (the lane acts
-through nodecode's tools, whose guard is nodecode's), the rest are not
+  "Answer agy's own request. A permission ask for a tool the gate lets act
+(GATE-ALLOWS-P: nodecode's own tools, whose guard is nodecode's, and the
+allowed built-ins) is allowed once; any other is denied. The rest are not
 served."
   (if (equal method "session/request_permission")
       (let* ((options (coerce (or (gethash "options" params) #()) 'list))
-             (reject (find-if (lambda (option)
-                                (member (nlk:json-value option :string "kind") '("reject_once" "reject_always")
-                                        :test #'equal))
-                              options)))
-        (log-line "agy asked leave for ~a: ~:[cancelled~;denied~]"
-                  (or (nlk:json-value params :string "toolCall" "title") "a tool") reject)
+             (name (permission-tool-name params))
+             (kinds (if (gate-allows-p name) '("allow_once" "allow_always") '("reject_once" "reject_always")))
+             (pick (or (find-if (lambda (option) (equal (nlk:json-value option :string "kind") (first kinds))) options)
+                       (find-if (lambda (option) (equal (nlk:json-value option :string "kind") (second kinds))) options))))
+        (log-line "agy asked leave for ~a: ~:[cancelled~;~:*~a~]"
+                  (or name "a tool")
+                  (and pick (if (gate-allows-p name) "allowed" "denied")))
         (send-line agent (nlk:json-object
                           "jsonrpc" "2.0" "id" id
                           "result" (nlk:json-object
-                                    "outcome" (if reject
+                                    "outcome" (if pick
                                                   (nlk:json-object "outcome" "selected"
-                                                                   "optionId" (nlk:json-value reject :string "optionId"))
+                                                                   "optionId" (nlk:json-value pick :string "optionId"))
                                                   (nlk:json-object "outcome" "cancelled"))))))
       (progn
         (log-line "agy asked ~a, which this client does not serve" method)
