@@ -71,6 +71,22 @@
                              "properties" (nlk:json-object "form" (nlk:json-object "type" "string"))
                              "required" #("form")))))
 
+(deftest agy-cell-tools-drop-what-gemini-refuses ()
+  (let* ((schema (nlk:json-object "type" "object"
+                                  "properties" (nlk:json-object "viewport" (nlk:json-object "type" "string" "enum" (vector "" "fit"))
+                                                                "enum" (nlk:json-object "type" "string" "enum" (vector "")))))
+         (listed (nlk:json-value (aref (nodecode-agy::mcp-tools
+                                        (vector (nlk:json-object "type" "function" "function"
+                                                                 (nlk:json-object "name" "t" "parameters" schema))))
+                                       0)
+                                 :object "inputSchema"))
+         (props (gethash "properties" listed)))
+    (is (equalp #("fit") (gethash "enum" (gethash "viewport" props))) "an empty enum value is dropped")
+    (is (hash-table-p (gethash "enum" props)) "a property named enum stays a property")
+    (is (null (nth-value 1 (gethash "enum" (gethash "enum" props)))) "an enum left empty goes")
+    (is (equalp #("" "fit") (gethash "enum" (gethash "viewport" (gethash "properties" schema))))
+        "the shared tool schema is untouched")))
+
 (deftest agy-cell-round-learns-roster-and-drops-prompt-counts ()
   (with-agy-cell (log)
     (let* ((msgs (list (nlk:json-object "role" "user" "content" "hello world")))

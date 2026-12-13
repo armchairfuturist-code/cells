@@ -789,8 +789,33 @@ tool it may call."
                            "url" (format nil "http://127.0.0.1:~d/mcp/~a" (mcp-server-port *mcp*) (link-token link))
                            "headers" (vector))))
 
+(defun gemini-safe-schema (node)
+  "NODE, a JSON Schema, copied with what Gemini's function declarations refuse
+taken out: empty strings in an enum, and an enum left empty. A property map's
+names are never read as keywords. NODE itself is never changed: it is the
+tool table every lane shares."
+  (cond ((hash-table-p node)
+         (let ((out (make-hash-table :test 'equal)))
+           (maphash (lambda (key value)
+                      (cond ((and (equal key "enum") (vectorp value) (not (stringp value)))
+                             (let ((kept (remove "" value :test #'equal)))
+                               (when (plusp (length kept))
+                                 (setf (gethash key out) kept))))
+                            ((and (equal key "properties") (hash-table-p value))
+                             (let ((properties (make-hash-table :test 'equal)))
+                               (maphash (lambda (name schema)
+                                          (setf (gethash name properties) (gemini-safe-schema schema)))
+                                        value)
+                               (setf (gethash key out) properties)))
+                            (t (setf (gethash key out) (gemini-safe-schema value)))))
+                    node)
+           out))
+        ((and (vectorp node) (not (stringp node))) (map 'vector #'gemini-safe-schema node))
+        (t node)))
+
 (defun mcp-tools (tools)
-  "The round's TOOLS (chat function wrappers) as MCP tools/list entries."
+  "The round's TOOLS (chat function wrappers) as MCP tools/list entries, each
+schema projected for Gemini (GEMINI-SAFE-SCHEMA)."
   (coerce (loop for tool across (coerce (or tools #()) 'vector)
                 for function = (and (hash-table-p tool) (gethash "function" tool))
                 when (hash-table-p function)
@@ -801,7 +826,7 @@ tool it may call."
                            "_meta" (nlk:json-object "antigravity/alwaysLoad" t)
                            "inputSchema" (let ((schema (gethash "parameters" function)))
                                            (if (hash-table-p schema)
-                                               schema
+                                               (gemini-safe-schema schema)
                                                (nlk:json-object "type" "object" "properties" (nlk:json-object))))))
           'vector))
 
