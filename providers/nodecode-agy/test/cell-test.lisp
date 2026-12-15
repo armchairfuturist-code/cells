@@ -84,8 +84,7 @@
     (is (equalp #("fit") (gethash "enum" (gethash "viewport" props))) "an empty enum value is dropped")
     (is (hash-table-p (gethash "enum" props)) "a property named enum stays a property")
     (is (null (nth-value 1 (gethash "enum" (gethash "enum" props)))) "an enum left empty goes")
-    (is (equalp #("" "fit") (gethash "enum" (gethash "viewport" (gethash "properties" schema))))
-        "the shared tool schema is untouched")))
+    (is (equalp #("" "fit") (gethash "enum" (gethash "viewport" (gethash "properties" schema)))) "the shared tool schema is untouched")))
 
 (deftest agy-cell-round-learns-roster-and-drops-prompt-counts ()
   (with-agy-cell (log)
@@ -126,12 +125,9 @@
     (is (member "agy" (nle::listable-provider-ids) :test #'string-equal) "/models fetches agy's listing")
     (multiple-value-bind (rows error) (nle::list-provider-models "agy")
       (is (null error) "the listing answers")
-      (is (find "fake-custom-model" rows :key (lambda (row) (getf row :id)) :test #'equal)
-          "the listing is what agy's login offers now")
-      (is (null (find "gemini-4-hydrogen" rows :key (lambda (row) (getf row :id)) :test #'equal))
-          "a model the login no longer offers goes")
-      (is (equal '("low" "high") (nodecode-agy::roster-levels "fake-custom-model"))
-          "the roster follows, levels included"))
+      (is (find "fake-custom-model" rows :key (lambda (row) (getf row :id)) :test #'equal) "the listing is what agy's login offers now")
+      (is (null (find "gemini-4-hydrogen" rows :key (lambda (row) (getf row :id)) :test #'equal)) "a model the login no longer offers goes")
+      (is (equal '("low" "high") (nodecode-agy::roster-levels "fake-custom-model")) "the roster follows, levels included"))
     (is (null nodecode-agy::*agent*) "no agy is left running for an ask")
     (is (null (nth-value 1 (nle::list-provider-models "agy"))) "a second ask answers")
     (let ((methods (agy-methods log)))
@@ -268,12 +264,10 @@
     (is (equal "mcp_nodecode_ad7b5d4d_eval"
                (nodecode-agy::permission-tool-name
                 (nlk:json-object "toolCall" (nlk:json-object "name" "mcp_nodecode_ad7b5d4d_eval"
-                                                            "title" "Run mcp_nodecode_ad7b5d4d_eval"))))
-        "the asked tool's name read from toolCall")
+                                                            "title" "Run mcp_nodecode_ad7b5d4d_eval")))) "the asked tool's name read from toolCall")
     (is (equal "mcp_nodecode_eval"
                (nodecode-agy::permission-tool-name
-                (nlk:json-object "toolCall" (nlk:json-object "title" "Run mcp_nodecode_eval"))))
-        "the name read from the title when toolCall names none")
+                (nlk:json-object "toolCall" (nlk:json-object "title" "Run mcp_nodecode_eval")))) "the name read from the title when toolCall names none")
     (is (nodecode-agy::gate-allows-p "mcp_nodecode_ad7b5d4d_eval") "nodecode's own tool may act")
     (is (nodecode-agy::gate-allows-p "search_web") "an allow_builtin name may act")
     (is (not (nodecode-agy::gate-allows-p "run_command")) "another built-in is denied")
