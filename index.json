@@ -3383,7 +3383,7 @@
     {
       "name": "nodecode-cursor",
       "git": "https://github.com/nodecode-ai/cells",
-      "commit": "211fc1c1da184157337f78e0b1e9a95a7c48f5f3",
+      "commit": "4616a1318be75aa511d9ca3f358a9aa960b3a4c9",
       "path": "providers/nodecode-cursor",
       "description": "Cursor: a browser sign-in, and Cursor's Agent protocol (Connect over HTTP, protobuf) as a lane of its own",
       "license": "MIT",
